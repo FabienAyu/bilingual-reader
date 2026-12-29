@@ -21,7 +21,7 @@ const DEFAULT_PREFS = {
   maxWidth: 740,
   mode: "tap-zh",      // tap-zh | interlinear | tap-en | split
   layout: "paginated", // paginated (Apple Books horizontal slide) | scroll
-  pageAnim: "paper",   // paper | slide | none
+  pageAnim: "slide",   // slide | none
   singleFocus: true,
   showNotes: true,
   unitDot: false
@@ -205,8 +205,9 @@ function applyPrefs() {
   if (metaTheme) metaTheme.setAttribute("content", THEME_COLORS[prefs.theme] || "#f7f2e8");
 
   const paginated = isPaginatedActive();
+  const effectiveAnim = prefs.pageAnim === "none" ? "none" : "slide";
   $("reader-view").classList.toggle("layout-paginated", paginated);
-  $("reader-view").dataset.pageAnim = prefs.pageAnim || "paper";
+  $("reader-view").dataset.pageAnim = effectiveAnim;
   $("paged-footer").classList.toggle("hidden", !paginated);
   $("tap-zone-prev").classList.toggle("hidden", !paginated);
   $("tap-zone-next").classList.toggle("hidden", !paginated);
@@ -222,7 +223,7 @@ function applyPrefs() {
     b.classList.toggle("active", b.dataset.layout === prefs.layout);
   });
   document.querySelectorAll("#anim-picker .seg-btn").forEach((b) => {
-    b.classList.toggle("active", b.dataset.anim === (prefs.pageAnim || "paper"));
+    b.classList.toggle("active", b.dataset.anim === effectiveAnim);
   });
   document.querySelectorAll("#mode-pills .pill").forEach((b) => {
     b.classList.toggle("active", b.dataset.mode === prefs.mode);
@@ -346,21 +347,9 @@ function goToPage(pageIdx, animate = true) {
     return;
   }
 
-  const prevPage = currentPage;
   currentPage = pageIdx;
   const article = $("reader-article");
-  const vp = $("paged-viewport");
-  const usePaper = animate && (prefs.pageAnim || "paper") === "paper" && prevPage !== currentPage;
-
   if (!animate || prefs.pageAnim === "none") article.classList.add("dragging");
-  if (usePaper) {
-    const dirCls = currentPage > prevPage ? "turning-next" : "turning-prev";
-    vp.classList.remove("turning-next", "turning-prev");
-    void vp.offsetWidth;
-    vp.classList.add(dirCls);
-    clearTimeout(vp._turnTimer);
-    vp._turnTimer = setTimeout(() => vp.classList.remove("turning-next", "turning-prev"), 320);
-  }
   article.style.transform = `translate3d(${-currentPage * pageStride}px, 0, 0)`;
   if (!animate || prefs.pageAnim === "none") {
     requestAnimationFrame(() => article.classList.remove("dragging"));
