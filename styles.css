@@ -929,7 +929,7 @@ body.hide-notes .note-anchor { border-bottom-color: transparent; }
 
 /* Glossary & Highlights Cards */
 .glossary-search-wrap { padding: 0.75rem 1.15rem 0.3rem; }
-.glossary-search-wrap input {
+.glossary-search-wrap input[type="search"] {
   width: 100%;
   padding: 0.58rem 0.8rem;
   border-radius: 10px;
@@ -937,6 +937,107 @@ body.hide-notes .note-anchor { border-bottom-color: transparent; }
   background: var(--surface);
   color: var(--text);
   font-size: 0.9rem;
+}
+.search-scope-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.5rem;
+}
+.scope-pill {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  padding: 0.22rem 0.6rem;
+  border-radius: 99px;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+.scope-pill.active {
+  background: var(--accent);
+  color: #fff;
+  border-color: transparent;
+  font-weight: 600;
+}
+body[data-theme="dark"] .scope-pill.active,
+body[data-theme="cyber"] .scope-pill.active {
+  color: #0b0e12;
+}
+.search-opt-check {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.search-opt-check input { accent-color: var(--accent); }
+.search-meta {
+  font-size: 0.78rem;
+  margin-top: 0.45rem;
+  min-height: 1.1em;
+}
+.search-card {
+  padding: 0.8rem 0.85rem;
+  margin-bottom: 0.65rem;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.12s ease;
+}
+.search-card:hover {
+  border-color: var(--accent);
+}
+.search-card:active { transform: scale(0.99); }
+.search-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 0.76rem;
+  color: var(--accent);
+  font-weight: 600;
+  margin-bottom: 0.35rem;
+}
+.search-hit-tag {
+  font-size: 0.7rem;
+  padding: 0.08rem 0.42rem;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 500;
+}
+.search-zh {
+  font-family: var(--font-serif-zh);
+  font-size: 0.92rem;
+  line-height: 1.6;
+  margin: 0 0 0.28rem;
+}
+.search-en {
+  font-family: var(--font-en);
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: var(--en-text);
+  margin: 0;
+  padding-left: 0.6rem;
+  border-left: 2px solid var(--en-border);
+}
+.search-note-hit {
+  margin: 0.35rem 0 0;
+  font-size: 0.78rem;
+  line-height: 1.48;
+  color: var(--text-muted);
+  background: var(--card);
+  padding: 0.35rem 0.55rem;
+  border-radius: 7px;
+}
+mark.search-hl {
+  background: var(--saved-bg);
+  color: inherit;
+  padding: 0 2px;
+  border-radius: 3px;
+  box-shadow: inset 0 -1.5px 0 var(--accent);
 }
 .glossary-card { padding: 0.8rem 0; border-bottom: 1px solid var(--border); }
 .glossary-card-head {

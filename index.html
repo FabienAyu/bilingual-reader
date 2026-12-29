@@ -70,6 +70,7 @@
           <button data-mode="split" class="pill split-only" title="iPad 横屏左右双栏联动">横屏双栏</button>
         </div>
         <button id="btn-toggle-layout" class="icon-btn layout-chip" title="切换横向翻页 / 上下滚动">翻页</button>
+        <button id="btn-open-search" class="icon-btn" aria-label="全文搜索" title="搜索中英文关键词与注释">搜索</button>
         <button id="btn-open-highlights" class="icon-btn" aria-label="摘录本">摘录<span id="highlights-badge" class="badge-count hidden">0</span></button>
         <button id="btn-open-glossary" class="icon-btn" aria-label="术语表">词表</button>
         <button id="btn-open-settings" class="icon-btn" aria-label="排版设置">Aa</button>
@@ -128,6 +129,27 @@
         <button class="icon-btn" data-close="drawer-toc">✕</button>
       </div>
       <div id="toc-list" class="drawer-body"></div>
+    </div>
+  </aside>
+
+  <!-- ============ DRAWER: FULL-TEXT SEARCH ============ -->
+  <aside id="drawer-search" class="drawer hidden" aria-hidden="true">
+    <div class="drawer-backdrop" data-close="drawer-search"></div>
+    <div class="drawer-panel right">
+      <div class="drawer-head">
+        <h3>全书双语搜索</h3>
+        <button class="icon-btn" data-close="drawer-search">✕</button>
+      </div>
+      <div class="glossary-search-wrap">
+        <input id="book-search-input" type="search" placeholder="输入中文词、英文原词或注释关键词…" autocomplete="off" />
+        <div class="search-scope-row" id="search-scope-row">
+          <button data-scope="all" class="scope-pill active">全书</button>
+          <button data-scope="chapter" class="scope-pill">仅本章</button>
+          <label class="search-opt-check"><input id="search-include-notes" type="checkbox" checked /> 含注释</label>
+        </div>
+        <div id="book-search-meta" class="search-meta muted"></div>
+      </div>
+      <div id="book-search-results" class="drawer-body"></div>
     </div>
   </aside>
 

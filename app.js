@@ -138,6 +138,8 @@ let expandedUnits = new Set();
 let bookHighlightsMap = new Map(); // unit_id -> highlight record
 let scrollSaveTimer = null;
 let memoTarget = null;
+let searchScope = "all"; // all | chapter
+let searchDebounceTimer = null;
 
 // Horizontal pagination state
 let currentPage = 0;
@@ -661,8 +663,8 @@ async function copyBilingualText(zh, en) {
   }
 }
 
-function jumpToSavedUnit(chapterId, unitId) {
-  closeDrawer("drawer-highlights");
+function jumpToUnit(chapterId, unitId, closeDrawerId = null) {
+  if (closeDrawerId) closeDrawer(closeDrawerId);
   const targetChIdx = currentBook.chapters.findIndex((c) => c.id === chapterId);
   if (targetChIdx < 0) return;
 
@@ -672,6 +674,10 @@ function jumpToSavedUnit(chapterId, unitId) {
       document.querySelector(`.split-unit[data-unit-id="${unitId}"]`);
     if (!el) return;
     if (el.classList.contains("unit-wrap") && (prefs.mode === "tap-zh" || prefs.mode === "tap-en")) {
+      if (prefs.singleFocus) {
+        document.querySelectorAll(".unit-wrap.expanded").forEach((x) => x.classList.remove("expanded"));
+        expandedUnits.clear();
+      }
       el.classList.add("expanded");
       expandedUnits.add(unitId);
       updateCollapseFab();
@@ -694,6 +700,125 @@ function jumpToSavedUnit(chapterId, unitId) {
   } else {
     focusUnit();
   }
+}
+
+function jumpToSavedUnit(chapterId, unitId) {
+  jumpToUnit(chapterId, unitId, "drawer-highlights");
+}
+
+// ============ FULL-TEXT BILINGUAL SEARCH ============
+function highlightMatchHtml(rawText, query) {
+  const clean = String(rawText || "").replace(/\*/g, "");
+  if (!query) return escapeHtml(clean);
+  const lower = clean.toLowerCase();
+  const qLower = query.toLowerCase();
+  const parts = [];
+  let cursor = 0;
+  while (cursor < clean.length) {
+    const idx = lower.indexOf(qLower, cursor);
+    if (idx === -1) {
+      parts.push(escapeHtml(clean.slice(cursor)));
+      break;
+    }
+    if (idx > cursor) parts.push(escapeHtml(clean.slice(cursor, idx)));
+    parts.push(`<mark class="search-hl">${escapeHtml(clean.slice(idx, idx + query.length))}</mark>`);
+    cursor = idx + query.length;
+  }
+  return parts.join("");
+}
+
+function runBookSearch() {
+  const container = $("book-search-results");
+  const metaEl = $("book-search-meta");
+  const query = ($("book-search-input").value || "").trim();
+  const includeNotes = $("search-include-notes").checked;
+
+  if (!currentBook) return;
+  if (!query) {
+    metaEl.textContent = "支持搜中文译文、英文原词或点击注释";
+    container.innerHTML = `<p class="muted" style="padding:1.2rem 0;text-align:center;">输入关键词即可毫秒检索全书，点击结果直接跳转定位到对应页码。</p>`;
+    return;
+  }
+
+  const qLower = query.toLowerCase();
+  const chaptersToScan =
+    searchScope === "chapter"
+      ? [currentBook.chapters[currentChapterIdx]].filter(Boolean)
+      : currentBook.chapters || [];
+
+  const hits = [];
+  const matchedChapters = new Set();
+
+  for (const ch of chaptersToScan) {
+    for (const blk of ch.blocks || []) {
+      for (const u of blk.units || []) {
+        const zhPlain = (u.zh || "").replace(/\*/g, "");
+        const enPlain = (u.en || "").replace(/\*/g, "");
+        const hitZh = zhPlain.toLowerCase().includes(qLower);
+        const hitEn = enPlain.toLowerCase().includes(qLower);
+        let matchedNote = null;
+        if (includeNotes && Array.isArray(u.notes)) {
+          for (const n of u.notes) {
+            if (
+              (n.text || "").toLowerCase().includes(qLower) ||
+              (n.anchor || "").toLowerCase().includes(qLower)
+            ) {
+              matchedNote = n;
+              break;
+            }
+          }
+        }
+        if (hitZh || hitEn || matchedNote) {
+          matchedChapters.add(ch.id);
+          const tags = [];
+          if (hitZh) tags.push("中文");
+          if (hitEn) tags.push("英文");
+          if (matchedNote) tags.push("注释");
+          hits.push({
+            chapter_id: ch.id,
+            chapter_title: ch.title_zh || ch.title_en || ch.id,
+            unit_id: u.id,
+            zh: zhPlain,
+            en: enPlain,
+            matchedNote,
+            tagText: tags.join(" + ")
+          });
+        }
+      }
+    }
+  }
+
+  if (hits.length === 0) {
+    metaEl.textContent = `未找到包含“${query}”的结果`;
+    container.innerHTML = `<p class="muted" style="padding:1.5rem 0;text-align:center;">换个关键词试试，或切换为「全书」范围。</p>`;
+    return;
+  }
+
+  const MAX_RENDER = 120;
+  const shown = hits.slice(0, MAX_RENDER);
+  metaEl.textContent =
+    hits.length > MAX_RENDER
+      ? `共找到 ${hits.length} 处（跨 ${matchedChapters.size} 章），当前显示前 ${MAX_RENDER} 处`
+      : `共找到 ${hits.length} 处（跨 ${matchedChapters.size} 章）`;
+
+  container.innerHTML = "";
+  const frag = document.createDocumentFragment();
+  for (const h of shown) {
+    const card = document.createElement("div");
+    card.className = "search-card";
+    card.innerHTML = `
+      <div class="search-card-head">
+        <span>${escapeHtml(h.chapter_title)}</span>
+        <span class="search-hit-tag">${escapeHtml(h.tagText)}</span>
+      </div>
+      <p class="search-zh">${highlightMatchHtml(h.zh, query)}</p>
+      <p class="search-en">${highlightMatchHtml(h.en, query)}</p>
+      ${h.matchedNote ? `<div class="search-note-hit">注 · ${highlightMatchHtml(h.matchedNote.anchor || "", query)}：${highlightMatchHtml(h.matchedNote.text || "", query)}</div>` : ""}
+    `;
+    card.addEventListener("click", () => jumpToUnit(h.chapter_id, h.unit_id, "drawer-search"));
+    frag.appendChild(card);
+  }
+  container.appendChild(frag);
 }
 
 // ============ READER ============
@@ -1185,6 +1310,11 @@ async function init() {
   });
 
   $("btn-open-toc").addEventListener("click", () => openDrawer("drawer-toc"));
+  $("btn-open-search").addEventListener("click", () => {
+    openDrawer("drawer-search");
+    runBookSearch();
+    setTimeout(() => $("book-search-input").focus(), 50);
+  });
   $("btn-open-highlights").addEventListener("click", () => openDrawer("drawer-highlights"));
   $("btn-open-glossary").addEventListener("click", () => openDrawer("drawer-glossary"));
   $("btn-open-settings").addEventListener("click", () => openDrawer("sheet-settings"));
@@ -1217,7 +1347,15 @@ async function init() {
   $("page-scrubber").addEventListener("input", (e) => goToPage(Number(e.target.value), false));
 
   document.addEventListener("keydown", (e) => {
-    if (!$("reader-view").classList.contains("active") || !isPaginatedActive()) return;
+    if (!$("reader-view").classList.contains("active")) return;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      openDrawer("drawer-search");
+      runBookSearch();
+      setTimeout(() => $("book-search-input").focus(), 40);
+      return;
+    }
+    if (!isPaginatedActive()) return;
     if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
     if (e.key === "ArrowRight" || e.key === "PageDown") {
       e.preventDefault();
@@ -1281,7 +1419,22 @@ async function init() {
     if (isPaginatedActive()) requestAnimationFrame(() => recalcPagination());
   });
 
-  // Highlights & Glossary search
+  // Search, Highlights & Glossary
+  $("book-search-input").addEventListener("input", () => {
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = setTimeout(runBookSearch, 110);
+  });
+  document.querySelectorAll("#search-scope-row .scope-pill").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      searchScope = btn.dataset.scope;
+      document.querySelectorAll("#search-scope-row .scope-pill").forEach((b) => {
+        b.classList.toggle("active", b.dataset.scope === searchScope);
+      });
+      runBookSearch();
+    });
+  });
+  $("search-include-notes").addEventListener("change", runBookSearch);
+
   $("highlights-search").addEventListener("input", (e) => renderHighlightsDrawer(e.target.value));
   $("btn-export-md").addEventListener("click", exportHighlightsMarkdown);
   $("glossary-search").addEventListener("input", (e) => renderGlossary(e.target.value));
