@@ -1,4 +1,4 @@
-const CACHE_NAME = "bilingual-studio-shell-v1";
+const CACHE_NAME = "bilingual-studio-shell-v3";
 const SHELL_ASSETS = [
   "./",
   "./index.html",

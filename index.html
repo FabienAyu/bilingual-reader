@@ -21,13 +21,13 @@
         <img src="./icon.svg" alt="" class="brand-icon" />
         <div>
           <h1>BilingualStudio</h1>
-          <p class="subtitle">离线双语意群精读 · 所有书本仅存本机</p>
+          <p class="subtitle">离线双语意群精读 · 支持横向翻页与双语摘录</p>
         </div>
       </div>
       <div class="lib-actions">
         <button id="btn-import-book" class="btn primary">＋ 导入书本 JSON</button>
-        <button id="btn-backup-progress" class="btn ghost" title="导出阅读进度备份">备份进度</button>
-        <button id="btn-restore-progress" class="btn ghost" title="恢复阅读进度备份">恢复进度</button>
+        <button id="btn-backup-progress" class="btn ghost" title="导出阅读进度与摘录备份">备份数据</button>
+        <button id="btn-restore-progress" class="btn ghost" title="恢复进度与摘录备份">恢复数据</button>
       </div>
     </header>
 
@@ -37,7 +37,7 @@
         <div class="empty-card">
           <h2>书架还是空的</h2>
           <p>点击右上角 <strong>「导入书本 JSON」</strong>，从 iPad「文件」中选中生成的 <code>.bilingual.json</code> 即可离线阅读。</p>
-          <p class="muted">提示：重导同一本书的新章节包时，会自动更新内容并保留你的阅读进度。</p>
+          <p class="muted">提示：重导同一本书的新章节包时，会自动更新内容并保留你的阅读进度与摘录。</p>
           <div class="empty-buttons">
             <button id="btn-empty-import" class="btn primary">导入书本文件</button>
             <button id="btn-load-demo" class="btn ghost">载入交互体验样例</button>
@@ -47,7 +47,7 @@
     </main>
 
     <footer class="lib-footer">
-      <span>支持：点句原地滑出英文 · 分类注释气泡 · 四种双语模式 · 横屏双栏联动 · 完全离线</span>
+      <span>点句原地滑出英文 · Apple Books 风格横向翻页 · 双语摘录本 · 分类注释气泡 · 完全离线</span>
     </footer>
   </section>
 
@@ -69,6 +69,8 @@
           <button data-mode="tap-en" class="pill" title="纯英文，轻点句子展开中文">点英显中</button>
           <button data-mode="split" class="pill split-only" title="iPad 横屏左右双栏联动">横屏双栏</button>
         </div>
+        <button id="btn-toggle-layout" class="icon-btn layout-chip" title="切换横向翻页 / 上下滚动">翻页</button>
+        <button id="btn-open-highlights" class="icon-btn" aria-label="摘录本">摘录<span id="highlights-badge" class="badge-count hidden">0</span></button>
         <button id="btn-open-glossary" class="icon-btn" aria-label="术语表">词表</button>
         <button id="btn-open-settings" class="icon-btn" aria-label="排版设置">Aa</button>
       </div>
@@ -78,18 +80,43 @@
       <div id="reading-progress-fill" class="progress-bar-fill"></div>
     </div>
 
+    <!-- Main reading stage (switches smoothly between vertical scroll & horizontal paginated) -->
     <main id="reader-scroll" class="reader-scroll">
-      <article id="reader-article" class="reader-article"></article>
+      <!-- Edge tap zones (visible/active only in horizontal paginated mode) -->
+      <button id="tap-zone-prev" class="page-tap-zone left hidden" aria-label="上一页" title="上一页"></button>
+      <button id="tap-zone-next" class="page-tap-zone right hidden" aria-label="下一页" title="下一页"></button>
 
-      <nav class="chapter-nav">
+      <div id="paged-viewport" class="paged-viewport">
+        <article id="reader-article" class="reader-article"></article>
+      </div>
+
+      <!-- Vertical scroll mode chapter nav -->
+      <nav id="chapter-nav" class="chapter-nav">
         <button id="btn-prev-chapter" class="btn ghost">← 上一章</button>
         <span id="chapter-nav-info" class="muted"></span>
         <button id="btn-next-chapter" class="btn primary">下一章 →</button>
       </nav>
     </main>
 
+    <!-- Bottom Pagination Bar (Apple Books style, shown in paginated mode) -->
+    <footer id="paged-footer" class="paged-footer hidden">
+      <button id="btn-page-prev" class="icon-btn">‹ 上一页</button>
+      <div class="paged-footer-center">
+        <span id="page-indicator">第 1 / 1 页</span>
+        <input id="page-scrubber" type="range" min="0" max="0" value="0" aria-label="页码进度条" />
+      </div>
+      <button id="btn-page-next" class="icon-btn">下一页 ›</button>
+    </footer>
+
     <!-- Floating quick collapse pill when multiple sentences are expanded -->
     <button id="btn-collapse-all" class="fab-collapse hidden">收起已展开译文</button>
+
+    <!-- Floating action pill for split mode selected sentence -->
+    <div id="split-action-bar" class="split-action-bar hidden">
+      <button id="btn-split-save" class="btn primary small-btn">☆ 收藏该句</button>
+      <button id="btn-split-memo" class="btn ghost small-btn">✎ 想法</button>
+      <button id="btn-split-copy" class="btn ghost small-btn">复制双语</button>
+    </div>
   </section>
 
   <!-- ============ DRAWER: TOC ============ -->
@@ -101,6 +128,24 @@
         <button class="icon-btn" data-close="drawer-toc">✕</button>
       </div>
       <div id="toc-list" class="drawer-body"></div>
+    </div>
+  </aside>
+
+  <!-- ============ DRAWER: SAVED SENTENCES / HIGHLIGHTS ============ -->
+  <aside id="drawer-highlights" class="drawer hidden" aria-hidden="true">
+    <div class="drawer-backdrop" data-close="drawer-highlights"></div>
+    <div class="drawer-panel right">
+      <div class="drawer-head">
+        <h3>双语摘录本</h3>
+        <div class="drawer-head-actions">
+          <button id="btn-export-md" class="icon-btn accent-text" title="导出 Markdown 笔记">导出 MD</button>
+          <button class="icon-btn" data-close="drawer-highlights">✕</button>
+        </div>
+      </div>
+      <div class="glossary-search-wrap">
+        <input id="highlights-search" type="search" placeholder="搜索已收藏的中英文句子或笔记…" />
+      </div>
+      <div id="highlights-list" class="drawer-body"></div>
     </div>
   </aside>
 
@@ -128,6 +173,24 @@
         <button class="icon-btn" data-close="sheet-settings">✕</button>
       </div>
       <div class="drawer-body settings-body">
+        <div class="setting-group">
+          <label>阅读翻页方式</label>
+          <div class="seg-row" id="layout-picker">
+            <button data-layout="paginated" class="seg-btn">横向翻页</button>
+            <button data-layout="scroll" class="seg-btn">上下滚动</button>
+          </div>
+          <p class="muted small">横向翻页支持触屏左右滑动、轻点屏幕左右边缘及键盘方向键翻页</p>
+        </div>
+
+        <div class="setting-group">
+          <label>翻页动效风格</label>
+          <div class="seg-row" id="anim-picker">
+            <button data-anim="paper" class="seg-btn">纸页拟真</button>
+            <button data-anim="slide" class="seg-btn">平滑滑动</button>
+            <button data-anim="none" class="seg-btn">无动画</button>
+          </div>
+        </div>
+
         <div class="setting-group">
           <label>主题配色</label>
           <div class="seg-row" id="theme-picker">
@@ -158,7 +221,7 @@
 
         <div class="setting-group">
           <label>版心宽度 <span id="val-maxwidth" class="val-tag">740px</span></label>
-          <input id="range-maxwidth" type="range" min="560" max="980" step="20" value="740" />
+          <input id="range-maxwidth" type="range" min="540" max="960" step="20" value="740" />
         </div>
 
         <div class="setting-group toggle-row">
@@ -196,6 +259,23 @@
       <button id="note-pop-close" class="icon-btn tiny">✕</button>
     </div>
     <p id="note-pop-text" class="note-pop-text"></p>
+  </div>
+
+  <!-- ============ MODAL: EXCERPT MEMO EDITOR ============ -->
+  <div id="memo-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="drawer-backdrop" id="memo-backdrop"></div>
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>摘录想法</h3>
+        <button id="memo-close" class="icon-btn tiny">✕</button>
+      </div>
+      <div id="memo-preview" class="memo-preview"></div>
+      <textarea id="memo-input" rows="4" placeholder="写下你对这句话的理解、感想或疑问（留空则仅收藏句子）…"></textarea>
+      <div class="modal-actions">
+        <button id="memo-cancel" class="btn ghost">取消</button>
+        <button id="memo-save" class="btn primary">保存摘录</button>
+      </div>
+    </div>
   </div>
 
   <!-- Hidden file inputs -->

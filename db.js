@@ -1,10 +1,10 @@
 /**
- * Local IndexedDB storage for BilingualStudio Reader.
- * Keeps all imported .bilingual.json books and reading progress strictly on-device.
+ * Local IndexedDB storage for BilingualStudio Reader (v2).
+ * Keeps all imported .bilingual.json books, reading progress, and saved sentence excerpts strictly on-device.
  */
 
 const DB_NAME = "BilingualStudioDB";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 function openDB() {
   return new Promise((resolve, reject) => {
@@ -19,6 +19,10 @@ function openDB() {
       }
       if (!db.objectStoreNames.contains("settings")) {
         db.createObjectStore("settings", { keyPath: "key" });
+      }
+      if (!db.objectStoreNames.contains("highlights")) {
+        const hs = db.createObjectStore("highlights", { keyPath: "key" });
+        hs.createIndex("by_book", "book_id", { unique: false });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -87,4 +91,28 @@ export async function getSettings() {
 
 export async function saveSettings(prefs) {
   await tx("settings", "readwrite", (s) => s.put({ key: "user_prefs", value: prefs }));
+}
+
+// ============ SAVED SENTENCES / HIGHLIGHTS ============
+export async function saveHighlight(item) {
+  const key = `${item.book_id}::${item.unit_id}`;
+  const record = {
+    ...item,
+    key,
+    created_at: item.created_at || new Date().toISOString(),
+    updated_at: new Date().toISOString()
+  };
+  await tx("highlights", "readwrite", (s) => s.put(record));
+  return record;
+}
+
+export async function deleteHighlight(bookId, unitId) {
+  const key = `${bookId}::${unitId}`;
+  await tx("highlights", "readwrite", (s) => s.delete(key));
+}
+
+export async function listHighlights(bookId = null) {
+  const all = await tx("highlights", "readonly", (s) => s.getAll());
+  const filtered = bookId ? all.filter((h) => h.book_id === bookId) : all;
+  return filtered.sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
 }

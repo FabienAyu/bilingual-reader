@@ -7,7 +7,10 @@ import {
   listAllProgress,
   saveProgress,
   getSettings,
-  saveSettings
+  saveSettings,
+  saveHighlight,
+  deleteHighlight,
+  listHighlights
 } from "./db.js";
 
 const DEFAULT_PREFS = {
@@ -16,7 +19,9 @@ const DEFAULT_PREFS = {
   fontSize: 19,
   lineHeight: 1.85,
   maxWidth: 740,
-  mode: "tap-zh", // tap-zh | interlinear | tap-en | split
+  mode: "tap-zh",      // tap-zh | interlinear | tap-en | split
+  layout: "paginated", // paginated (Apple Books horizontal slide) | scroll
+  pageAnim: "paper",   // paper | slide | none
   singleFocus: true,
   showNotes: true,
   unitDot: false
@@ -36,7 +41,8 @@ const THEME_COLORS = {
   cyber: "#0a0d11"
 };
 
-// Zero-copyright interactive onboarding sample
+const COL_GAP = 48;
+
 const DEMO_BOOK = {
   schema_version: "1.0",
   book_id: "demo-guide",
@@ -66,9 +72,9 @@ const DEMO_BOOK = {
       id: "ch01",
       part_id: "p1",
       number: 1,
-      title_en: "Tap Any Sentence",
-      title_zh: "轻点任意句子试试看",
-      word_count_en: 68,
+      title_en: "Tap, Swipe & Save",
+      title_zh: "点句显英 · 横向翻页 · 句子摘录",
+      word_count_en: 82,
       blocks: [
         {
           id: "d_p001",
@@ -83,8 +89,8 @@ const DEMO_BOOK = {
             },
             {
               id: "d_p001_u02",
-              en: "Your eyes barely move, keeping the flow of literary immersion completely intact.",
-              zh: "你的视线几乎无需移动，文学阅读的沉浸感不会被打破。",
+              en: "Inside the revealed box, tap the star button to save any favorite bilingual sentence into your Excerpt Notebook.",
+              zh: "在展开的英文卡片右下角，点击「☆ 收藏」就能把这组中英佳句存入摘录本，还可以随时写想法或导出 Markdown。",
               notes: []
             }
           ]
@@ -113,8 +119,8 @@ const DEMO_BOOK = {
             },
             {
               id: "d_p002_u02",
-              en: "Use the top bar to switch between Tap-to-Reveal, Interlinear, Reverse English, or iPad Landscape Split View.",
-              zh: "随时点击顶部栏，即可在「点句显英」「逐句对照」「点英显中」和「横屏双栏」四种模式间无缝切换。",
+              en: "Swipe left or right, tap the screen edges, or press arrow keys to turn pages just like Apple Books.",
+              zh: "左右滑动、轻点屏幕左右边缘或按键盘方向键即可横向翻页；也可在顶部一键切回上下滚动。",
               notes: []
             }
           ]
@@ -129,12 +135,27 @@ let currentBook = null;
 let currentChapterIdx = 0;
 let activeUnitId = null;
 let expandedUnits = new Set();
+let bookHighlightsMap = new Map(); // unit_id -> highlight record
 let scrollSaveTimer = null;
+let memoTarget = null;
 
-// DOM refs
+// Horizontal pagination state
+let currentPage = 0;
+let totalPages = 1;
+let pageStride = 0;
+let colWidth = 0;
+let touchStartX = 0;
+let touchStartY = 0;
+let isSwiping = false;
+let swipeDeltaX = 0;
+
 const $ = (id) => document.getElementById(id);
 
-function showToast(msg, duration = 2400) {
+function isPaginatedActive() {
+  return prefs.layout === "paginated" && prefs.mode !== "split";
+}
+
+function showToast(msg, duration = 2200) {
   const el = $("toast");
   el.textContent = msg;
   el.classList.remove("hidden");
@@ -143,7 +164,7 @@ function showToast(msg, duration = 2400) {
 }
 
 function escapeHtml(str) {
-  return str
+  return String(str || "")
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -151,17 +172,11 @@ function escapeHtml(str) {
 }
 
 function renderInlineItalics(text) {
-  // Convert *italic* safely after escaping HTML
-  const escaped = escapeHtml(text);
-  return escaped.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+  return escapeHtml(text).replace(/\*([^*]+)\*/g, "<em>$1</em>");
 }
 
 function renderZhWithNotes(zh, notes = [], unitId) {
-  if (!notes || notes.length === 0) {
-    return renderInlineItalics(zh);
-  }
-  // Build clean text without * for reliable anchor matching, then re-inject italics on segments
-  // Simple robust approach: match each anchor once on rendered HTML text segments
+  if (!notes || notes.length === 0) return renderInlineItalics(zh);
   let html = renderInlineItalics(zh);
   notes.forEach((n, idx) => {
     if (!n.anchor) return;
@@ -189,12 +204,25 @@ function applyPrefs() {
   const metaTheme = $("meta-theme-color");
   if (metaTheme) metaTheme.setAttribute("content", THEME_COLORS[prefs.theme] || "#f7f2e8");
 
-  // Sync UI controls
+  const paginated = isPaginatedActive();
+  $("reader-view").classList.toggle("layout-paginated", paginated);
+  $("reader-view").dataset.pageAnim = prefs.pageAnim || "paper";
+  $("paged-footer").classList.toggle("hidden", !paginated);
+  $("tap-zone-prev").classList.toggle("hidden", !paginated);
+  $("tap-zone-next").classList.toggle("hidden", !paginated);
+  $("btn-toggle-layout").textContent = prefs.layout === "paginated" ? "翻页" : "滚动";
+
   document.querySelectorAll("#theme-picker .seg-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.theme === prefs.theme);
   });
   document.querySelectorAll("#font-picker .seg-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.font === prefs.font);
+  });
+  document.querySelectorAll("#layout-picker .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.layout === prefs.layout);
+  });
+  document.querySelectorAll("#anim-picker .seg-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.anim === (prefs.pageAnim || "paper"));
   });
   document.querySelectorAll("#mode-pills .pill").forEach((b) => {
     b.classList.toggle("active", b.dataset.mode === prefs.mode);
@@ -211,16 +239,173 @@ function applyPrefs() {
   $("toggle-unit-dot").checked = !!prefs.unitDot;
 }
 
-async function persistPrefs() {
+async function persistPrefs(relayout = false) {
+  const prevRatio = getCurrentReadRatio();
   applyPrefs();
   await saveSettings(prefs);
+  if (relayout && currentBook && $("reader-view").classList.contains("active")) {
+    if (isPaginatedActive()) {
+      requestAnimationFrame(() => recalcPagination(prevRatio));
+    } else {
+      resetArticleTransform();
+      requestAnimationFrame(() => restoreScrollByRatio(prevRatio));
+    }
+  }
+}
+
+function getCurrentReadRatio() {
+  if (isPaginatedActive()) {
+    return totalPages > 1 ? currentPage / (totalPages - 1) : 0;
+  }
+  const scroller = $("reader-scroll");
+  const maxScroll = Math.max(1, scroller.scrollHeight - scroller.clientHeight);
+  return Math.min(1, Math.max(0, scroller.scrollTop / maxScroll));
+}
+
+function restoreScrollByRatio(ratio) {
+  const scroller = $("reader-scroll");
+  const maxScroll = Math.max(1, scroller.scrollHeight - scroller.clientHeight);
+  scroller.scrollTop = Math.round(maxScroll * Math.min(1, Math.max(0, ratio)));
+  updateProgressUI(ratio);
+}
+
+function resetArticleTransform() {
+  const article = $("reader-article");
+  article.style.columnWidth = "";
+  article.style.columnGap = "";
+  article.style.transform = "";
+}
+
+// ============ PAGINATION ENGINE (Apple Books Horizontal Slide) ============
+function recalcPagination(targetRatio = null, anchorUnitId = null) {
+  if (!isPaginatedActive()) {
+    resetArticleTransform();
+    return;
+  }
+  const vp = $("paged-viewport");
+  const article = $("reader-article");
+  const w = vp.clientWidth;
+  if (w < 100) return;
+
+  colWidth = w;
+  pageStride = colWidth + COL_GAP;
+  article.style.columnWidth = `${colWidth}px`;
+  article.style.columnGap = `${COL_GAP}px`;
+
+  // Temporarily remove transform to measure true scrollWidth cleanly
+  const prevTransition = article.style.transition;
+  article.style.transition = "none";
+  article.style.transform = "translate3d(0,0,0)";
+
+  // Force reflow
+  const sw = article.scrollWidth;
+  totalPages = Math.max(1, Math.round((sw + COL_GAP) / pageStride));
+
+  let nextPage = currentPage;
+  if (anchorUnitId) {
+    const el = article.querySelector(`.unit-wrap[data-unit-id="${anchorUnitId}"]`);
+    if (el) {
+      const vpRect = vp.getBoundingClientRect();
+      const elRect = el.getBoundingClientRect();
+      const relLeft = elRect.left - vpRect.left;
+      nextPage = Math.max(0, Math.min(totalPages - 1, Math.floor((relLeft + 4) / pageStride)));
+    }
+  } else if (targetRatio !== null) {
+    nextPage = Math.round(Math.min(1, Math.max(0, targetRatio)) * (totalPages - 1));
+  }
+
+  currentPage = Math.max(0, Math.min(totalPages - 1, nextPage));
+  article.style.transform = `translate3d(${-currentPage * pageStride}px, 0, 0)`;
+
+  // Restore transition on next frame
+  requestAnimationFrame(() => {
+    article.style.transition = prevTransition || "";
+  });
+
+  updatePaginationUI();
+}
+
+function goToPage(pageIdx, animate = true) {
+  if (!isPaginatedActive()) return;
+  if (pageIdx < 0) {
+    if (currentChapterIdx > 0) {
+      renderChapter(currentChapterIdx - 1, 1);
+      showToast("已翻回上一章");
+    } else {
+      showToast("已是第一页");
+    }
+    return;
+  }
+  if (pageIdx >= totalPages) {
+    if (currentBook && currentChapterIdx < currentBook.chapters.length - 1) {
+      renderChapter(currentChapterIdx + 1, 0);
+      showToast("已进入下一章");
+    } else {
+      showToast("已是本章末页");
+    }
+    return;
+  }
+
+  const prevPage = currentPage;
+  currentPage = pageIdx;
+  const article = $("reader-article");
+  const vp = $("paged-viewport");
+  const usePaper = animate && (prefs.pageAnim || "paper") === "paper" && prevPage !== currentPage;
+
+  if (!animate || prefs.pageAnim === "none") article.classList.add("dragging");
+  if (usePaper) {
+    const dirCls = currentPage > prevPage ? "turning-next" : "turning-prev";
+    vp.classList.remove("turning-next", "turning-prev");
+    void vp.offsetWidth;
+    vp.classList.add(dirCls);
+    clearTimeout(vp._turnTimer);
+    vp._turnTimer = setTimeout(() => vp.classList.remove("turning-next", "turning-prev"), 320);
+  }
+  article.style.transform = `translate3d(${-currentPage * pageStride}px, 0, 0)`;
+  if (!animate || prefs.pageAnim === "none") {
+    requestAnimationFrame(() => article.classList.remove("dragging"));
+  }
+  updatePaginationUI();
+}
+
+function updatePaginationUI() {
+  const ratio = totalPages > 1 ? currentPage / (totalPages - 1) : 1;
+  $("page-indicator").textContent = `第 ${currentPage + 1} / ${totalPages} 页 · ${Math.round(ratio * 100)}%`;
+  const scrubber = $("page-scrubber");
+  scrubber.max = String(Math.max(0, totalPages - 1));
+  scrubber.value = String(currentPage);
+  updateProgressUI(ratio);
+  scheduleSaveProgress(ratio);
+}
+
+function updateProgressUI(ratio) {
+  $("reading-progress-fill").style.width = `${(Math.min(1, Math.max(0, ratio)) * 100).toFixed(1)}%`;
+}
+
+function scheduleSaveProgress(ratio) {
+  if (!currentBook) return;
+  clearTimeout(scrollSaveTimer);
+  scrollSaveTimer = setTimeout(() => {
+    const ch = currentBook.chapters[currentChapterIdx];
+    if (ch) {
+      saveProgress(currentBook.book_id, {
+        chapter_id: ch.id,
+        scroll_ratio: Number(Math.min(1, Math.max(0, ratio)).toFixed(4))
+      });
+    }
+  }, 300);
 }
 
 // ============ LIBRARY ============
 async function renderLibrary() {
   const books = await listBooks();
   const progs = await listAllProgress();
+  const allHighlights = await listHighlights();
   const progMap = new Map(progs.map((p) => [p.book_id, p]));
+  const hlCountMap = new Map();
+  for (const h of allHighlights) {
+    hlCountMap.set(h.book_id, (hlCountMap.get(h.book_id) || 0) + 1);
+  }
 
   const grid = $("book-grid");
   const empty = $("empty-state");
@@ -235,6 +420,7 @@ async function renderLibrary() {
   for (const bk of books) {
     const prog = progMap.get(bk.book_id);
     const totalCh = (bk.chapters || []).length;
+    const hlCnt = hlCountMap.get(bk.book_id) || 0;
     let pct = 0;
     let progText = "尚未开始";
     if (prog && totalCh > 0) {
@@ -260,6 +446,7 @@ async function renderLibrary() {
         <span>${escapeHtml(meta.series_title_zh || "双语精读")}</span>
         <span>·</span>
         <span>${escapeHtml(buildLabel)}</span>
+        ${hlCnt > 0 ? `<span>· ★ ${hlCnt} 摘录</span>` : ""}
       </div>
       <h3>${escapeHtml(meta.title_zh || bk.book_id)}</h3>
       <p class="en-title">${escapeHtml(meta.title_en || "")}</p>
@@ -287,6 +474,239 @@ async function renderLibrary() {
   }
 }
 
+// ============ HIGHLIGHTS / SAVED SENTENCES ============
+async function refreshBookHighlights() {
+  bookHighlightsMap.clear();
+  if (!currentBook) return;
+  const list = await listHighlights(currentBook.book_id);
+  for (const h of list) {
+    bookHighlightsMap.set(h.unit_id, h);
+  }
+  const badge = $("highlights-badge");
+  badge.textContent = String(list.length);
+  badge.classList.toggle("hidden", list.length === 0);
+  renderHighlightsDrawer($("highlights-search").value);
+}
+
+function renderHighlightsDrawer(query = "") {
+  const container = $("highlights-list");
+  const q = query.trim().toLowerCase();
+  const list = Array.from(bookHighlightsMap.values()).filter((h) => {
+    if (!q) return true;
+    return (
+      (h.zh || "").toLowerCase().includes(q) ||
+      (h.en || "").toLowerCase().includes(q) ||
+      (h.memo || "").toLowerCase().includes(q)
+    );
+  });
+
+  if (list.length === 0) {
+    container.innerHTML = `<p class="muted" style="padding:1.2rem 0;text-align:center;">还没有收藏的句子。<br/><br/>轻点正文任意句子展开英文后，点右下角「☆ 收藏」即可存入摘录本。</p>`;
+    return;
+  }
+
+  container.innerHTML = "";
+  for (const h of list) {
+    const card = document.createElement("div");
+    card.className = "excerpt-card";
+    card.innerHTML = `
+      <div class="excerpt-meta">
+        <span>${escapeHtml(h.chapter_title || h.chapter_id)}</span>
+        <span>${escapeHtml((h.created_at || "").slice(0, 10))}</span>
+      </div>
+      <p class="excerpt-zh">${renderInlineItalics(h.zh)}</p>
+      <p class="excerpt-en">${renderInlineItalics(h.en)}</p>
+      ${h.memo ? `<div class="excerpt-memo">✎ ${escapeHtml(h.memo)}</div>` : ""}
+      <div class="excerpt-actions">
+        <button class="unit-act-btn btn-jump">定位原文</button>
+        <button class="unit-act-btn btn-edit-memo">✎ 想法</button>
+        <button class="unit-act-btn btn-copy-hl">复制</button>
+        <button class="unit-act-btn btn-del-hl">删除</button>
+      </div>
+    `;
+    const jumpFn = () => jumpToSavedUnit(h.chapter_id, h.unit_id);
+    card.querySelector(".excerpt-zh").addEventListener("click", jumpFn);
+    card.querySelector(".excerpt-en").addEventListener("click", jumpFn);
+    card.querySelector(".btn-jump").addEventListener("click", jumpFn);
+    card.querySelector(".btn-edit-memo").addEventListener("click", () => openMemoModal(h.unit_id, h.chapter_id));
+    card.querySelector(".btn-copy-hl").addEventListener("click", () => copyBilingualText(h.zh, h.en));
+    card.querySelector(".btn-del-hl").addEventListener("click", async () => {
+      await deleteHighlight(currentBook.book_id, h.unit_id);
+      await refreshBookHighlights();
+      syncUnitSavedDOM(h.unit_id);
+      showToast("已移出摘录本");
+    });
+    container.appendChild(card);
+  }
+}
+
+async function toggleSaveUnit(unitId) {
+  if (!currentBook) return;
+  const existing = bookHighlightsMap.get(unitId);
+  if (existing) {
+    await deleteHighlight(currentBook.book_id, unitId);
+    await refreshBookHighlights();
+    syncUnitSavedDOM(unitId);
+    showToast("已取消收藏");
+    return;
+  }
+  const found = findUnitInfo(unitId);
+  if (!found) return;
+  await saveHighlight({
+    book_id: currentBook.book_id,
+    book_title: currentBook.metadata?.title_zh || currentBook.book_id,
+    chapter_id: found.chapter.id,
+    chapter_title: found.chapter.title_zh || found.chapter.title_en,
+    block_id: found.block.id,
+    unit_id: unitId,
+    zh: found.unit.zh,
+    en: found.unit.en,
+    memo: ""
+  });
+  await refreshBookHighlights();
+  syncUnitSavedDOM(unitId);
+  showToast("已收藏到双语摘录本 ★");
+}
+
+function syncUnitSavedDOM(unitId) {
+  const isSaved = bookHighlightsMap.has(unitId);
+  const wrap = document.querySelector(`.unit-wrap[data-unit-id="${unitId}"]`);
+  if (wrap) {
+    wrap.classList.toggle("saved", isSaved);
+    const btn = wrap.querySelector(".btn-save-unit");
+    if (btn) {
+      btn.textContent = isSaved ? "★ 已收藏" : "☆ 收藏";
+      btn.classList.toggle("is-saved", isSaved);
+    }
+  }
+  document.querySelectorAll(`.split-unit[data-unit-id="${unitId}"]`).forEach((el) => {
+    el.classList.toggle("saved", isSaved);
+  });
+  if (activeUnitId === unitId) {
+    $("btn-split-save").textContent = isSaved ? "★ 已收藏" : "☆ 收藏该句";
+  }
+}
+
+function openMemoModal(unitId, chapterId = null) {
+  const existing = bookHighlightsMap.get(unitId);
+  let zh = existing?.zh;
+  let en = existing?.en;
+  let metaInfo = null;
+  if (!zh) {
+    metaInfo = findUnitInfo(unitId, chapterId);
+    if (!metaInfo) return;
+    zh = metaInfo.unit.zh;
+    en = metaInfo.unit.en;
+  }
+  memoTarget = { unitId, chapterId, existing, metaInfo };
+  $("memo-preview").innerHTML = `
+    <div>${renderInlineItalics(zh)}</div>
+    <div class="en-line">${renderInlineItalics(en)}</div>
+  `;
+  $("memo-input").value = existing?.memo || "";
+  $("memo-modal").classList.remove("hidden");
+  setTimeout(() => $("memo-input").focus(), 40);
+}
+
+function closeMemoModal() {
+  $("memo-modal").classList.add("hidden");
+  memoTarget = null;
+}
+
+async function saveMemoFromModal() {
+  if (!memoTarget || !currentBook) return;
+  const memo = $("memo-input").value.trim();
+  const { unitId, existing, metaInfo } = memoTarget;
+  const info = metaInfo || findUnitInfo(unitId, existing?.chapter_id);
+  await saveHighlight({
+    book_id: currentBook.book_id,
+    book_title: currentBook.metadata?.title_zh || currentBook.book_id,
+    chapter_id: existing?.chapter_id || info.chapter.id,
+    chapter_title: existing?.chapter_title || info.chapter.title_zh || info.chapter.title_en,
+    block_id: existing?.block_id || info.block.id,
+    unit_id: unitId,
+    zh: existing?.zh || info.unit.zh,
+    en: existing?.en || info.unit.en,
+    memo,
+    created_at: existing?.created_at
+  });
+  await refreshBookHighlights();
+  syncUnitSavedDOM(unitId);
+  closeMemoModal();
+  showToast("摘录与想法已保存");
+}
+
+function exportHighlightsMarkdown() {
+  const list = Array.from(bookHighlightsMap.values());
+  if (list.length === 0) {
+    showToast("当前书本暂无摘录可导出");
+    return;
+  }
+  const title = currentBook?.metadata?.title_zh || currentBook?.book_id || "双语摘录";
+  const lines = [`# 《${title}》双语摘录本\n`, `> 导出自 BilingualStudio · 共 ${list.length} 条\n`];
+  for (const h of list) {
+    lines.push(`### ${h.chapter_title || h.chapter_id}`);
+    lines.push(`- **中**：${h.zh}`);
+    lines.push(`- **英**：${h.en}`);
+    if (h.memo) lines.push(`- **想法**：${h.memo}`);
+    lines.push("");
+  }
+  const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `${currentBook.book_id}-excerpts-${new Date().toISOString().slice(0, 10)}.md`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+  showToast("已导出 Markdown 摘录本");
+}
+
+async function copyBilingualText(zh, en) {
+  const cleanZh = zh.replace(/\*/g, "");
+  const cleanEn = en.replace(/\*/g, "");
+  const txt = `${cleanZh}\n${cleanEn}`;
+  try {
+    await navigator.clipboard.writeText(txt);
+    showToast("已复制中英双语");
+  } catch {
+    showToast("复制受限，请长按文本复制");
+  }
+}
+
+function jumpToSavedUnit(chapterId, unitId) {
+  closeDrawer("drawer-highlights");
+  const targetChIdx = currentBook.chapters.findIndex((c) => c.id === chapterId);
+  if (targetChIdx < 0) return;
+
+  const focusUnit = () => {
+    const el =
+      document.querySelector(`.unit-wrap[data-unit-id="${unitId}"]`) ||
+      document.querySelector(`.split-unit[data-unit-id="${unitId}"]`);
+    if (!el) return;
+    if (el.classList.contains("unit-wrap") && (prefs.mode === "tap-zh" || prefs.mode === "tap-en")) {
+      el.classList.add("expanded");
+      expandedUnits.add(unitId);
+      updateCollapseFab();
+    }
+    if (isPaginatedActive()) {
+      requestAnimationFrame(() => {
+        recalcPagination(null, unitId);
+        el.classList.add("jump-flash");
+        setTimeout(() => el.classList.remove("jump-flash"), 1400);
+      });
+    } else {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+      el.classList.add("jump-flash");
+      setTimeout(() => el.classList.remove("jump-flash"), 1400);
+    }
+  };
+
+  if (targetChIdx !== currentChapterIdx) {
+    renderChapter(targetChIdx, 0, focusUnit);
+  } else {
+    focusUnit();
+  }
+}
+
 // ============ READER ============
 async function openBook(bookId) {
   const bk = await getBook(bookId);
@@ -295,6 +715,8 @@ async function openBook(bookId) {
     return;
   }
   currentBook = bk;
+  await refreshBookHighlights();
+
   const prog = await getProgress(bookId);
   let startIdx = 0;
   let restoreRatio = 0;
@@ -309,6 +731,7 @@ async function openBook(bookId) {
   $("library-view").classList.remove("active");
   $("reader-view").classList.add("active");
   $("topbar-book-title").textContent = bk.metadata?.title_zh || bk.book_id;
+  applyPrefs();
 
   renderTOC();
   renderGlossary("");
@@ -378,11 +801,12 @@ function renderGlossary(query = "") {
     .join("");
 }
 
-function renderChapter(idx, restoreScrollRatio = 0) {
+function renderChapter(idx, restoreRatio = 0, onAfterRender = null) {
   currentChapterIdx = idx;
   expandedUnits.clear();
   activeUnitId = null;
   hideNotePopover();
+  $("split-action-bar").classList.add("hidden");
   updateCollapseFab();
 
   const ch = currentBook.chapters[idx];
@@ -394,7 +818,6 @@ function renderChapter(idx, restoreScrollRatio = 0) {
   $("btn-prev-chapter").disabled = idx === 0;
   $("btn-next-chapter").disabled = idx === currentBook.chapters.length - 1;
 
-  // Update active state in TOC
   document.querySelectorAll("#toc-list .toc-item").forEach((el, i) => {
     el.classList.toggle("active", i === idx);
   });
@@ -421,15 +844,16 @@ function renderChapter(idx, restoreScrollRatio = 0) {
 
     if (prefs.mode === "split") {
       const zhCol = units
-        .map(
-          (u) =>
-            `<span class="split-unit zh-text" data-unit-id="${u.id}">${renderZhWithNotes(u.zh, u.notes, u.id)}</span>`
-        )
+        .map((u) => {
+          const savedCls = bookHighlightsMap.has(u.id) ? " saved" : "";
+          return `<span class="split-unit zh-text${savedCls}" data-unit-id="${u.id}">${renderZhWithNotes(u.zh, u.notes, u.id)}</span>`;
+        })
         .join(" ");
       const enCol = units
-        .map(
-          (u) => `<span class="split-unit en-text" data-unit-id="${u.id}">${renderInlineItalics(u.en)}</span>`
-        )
+        .map((u) => {
+          const savedCls = bookHighlightsMap.has(u.id) ? " saved" : "";
+          return `<span class="split-unit en-text${savedCls}" data-unit-id="${u.id}">${renderInlineItalics(u.en)}</span>`;
+        })
         .join(" ");
       partsHtml.push(`
         <div class="block block-${btype} split-block" data-block-id="${blk.id}">
@@ -441,15 +865,23 @@ function renderChapter(idx, restoreScrollRatio = 0) {
       const isEnPrimary = prefs.mode === "tap-en";
       const unitsHtml = units
         .map((u, uIdx) => {
+          const isSaved = bookHighlightsMap.has(u.id);
           const primaryHtml = isEnPrimary
             ? `<span class="unit-primary en-text">${renderInlineItalics(u.en)}</span>`
             : `<span class="unit-primary zh-text">${renderZhWithNotes(u.zh, u.notes, u.id)}</span>`;
-          const revealHtml = isEnPrimary
-            ? `<span class="unit-reveal zh-text">${renderZhWithNotes(u.zh, u.notes, u.id)}</span>`
-            : `<span class="unit-reveal en-text">${renderInlineItalics(u.en)}</span>`;
+          const secondaryBody = isEnPrimary
+            ? `<span class="unit-reveal-body zh-text">${renderZhWithNotes(u.zh, u.notes, u.id)}</span>`
+            : `<span class="unit-reveal-body en-text">${renderInlineItalics(u.en)}</span>`;
+          const actionsHtml = `
+            <span class="unit-actions">
+              <button class="unit-act-btn btn-save-unit${isSaved ? " is-saved" : ""}" data-action="save" data-unit-id="${u.id}">${isSaved ? "★ 已收藏" : "☆ 收藏"}</button>
+              <button class="unit-act-btn" data-action="memo" data-unit-id="${u.id}">✎ 想法</button>
+              <button class="unit-act-btn" data-action="copy" data-unit-id="${u.id}">复制</button>
+            </span>`;
+          const revealHtml = `<span class="unit-reveal">${secondaryBody}${actionsHtml}</span>`;
           const dot = uIdx < units.length - 1 ? `<span class="unit-dot">·</span>` : "";
           const sep = isEnPrimary && uIdx < units.length - 1 ? " " : "";
-          return `<span class="unit-wrap" data-unit-id="${u.id}">${primaryHtml}${dot}${revealHtml}</span>${sep}`;
+          return `<span class="unit-wrap${isSaved ? " saved" : ""}" data-unit-id="${u.id}">${primaryHtml}${dot}${revealHtml}</span>${sep}`;
         })
         .join("");
 
@@ -458,45 +890,67 @@ function renderChapter(idx, restoreScrollRatio = 0) {
   }
 
   article.innerHTML = partsHtml.join("");
+  applyPrefs();
 
-  const scroller = $("reader-scroll");
   requestAnimationFrame(() => {
-    const maxScroll = Math.max(1, scroller.scrollHeight - scroller.clientHeight);
-    scroller.scrollTop = Math.round(maxScroll * restoreScrollRatio);
-    updateScrollBar();
+    if (isPaginatedActive()) {
+      recalcPagination(restoreRatio);
+    } else {
+      resetArticleTransform();
+      restoreScrollByRatio(restoreRatio);
+    }
+    if (onAfterRender) onAfterRender();
   });
 }
 
-function findUnitById(unitId) {
-  const ch = currentBook?.chapters?.[currentChapterIdx];
-  if (!ch) return null;
-  for (const blk of ch.blocks || []) {
-    for (const u of blk.units || []) {
-      if (u.id === unitId) return u;
+function findUnitInfo(unitId, preferredChapterId = null) {
+  if (!currentBook) return null;
+  const chapters = preferredChapterId
+    ? [currentBook.chapters.find((c) => c.id === preferredChapterId), ...currentBook.chapters].filter(Boolean)
+    : [currentBook.chapters[currentChapterIdx], ...currentBook.chapters].filter(Boolean);
+  for (const ch of chapters) {
+    for (const blk of ch.blocks || []) {
+      for (const u of blk.units || []) {
+        if (u.id === unitId) return { chapter: ch, block: blk, unit: u };
+      }
     }
   }
   return null;
 }
 
 function handleArticleClick(e) {
-  // 1. Check if user tapped an annotation anchor first
+  // 1. Unit action buttons inside expanded box (Save / Memo / Copy)
+  const actBtn = e.target.closest(".unit-act-btn[data-action]");
+  if (actBtn) {
+    e.stopPropagation();
+    const uid = actBtn.dataset.unitId;
+    const action = actBtn.dataset.action;
+    if (action === "save") {
+      toggleSaveUnit(uid);
+    } else if (action === "memo") {
+      openMemoModal(uid);
+    } else if (action === "copy") {
+      const info = findUnitInfo(uid);
+      if (info) copyBilingualText(info.unit.zh, info.unit.en);
+    }
+    return;
+  }
+
+  // 2. Annotation anchor click
   const anchor = e.target.closest(".note-anchor");
   if (anchor && prefs.showNotes) {
     e.stopPropagation();
     const uid = anchor.dataset.unitId;
     const nIdx = Number(anchor.dataset.noteIdx);
-    const unit = findUnitById(uid);
-    const note = unit?.notes?.[nIdx];
-    if (note) {
-      showNotePopover(note, anchor);
-    }
+    const info = findUnitInfo(uid);
+    const note = info?.unit?.notes?.[nIdx];
+    if (note) showNotePopover(note, anchor);
     return;
   }
 
-  // Close open note popover if tapping elsewhere
   hideNotePopover();
 
-  // 2. Split mode twin highlight
+  // 3. Split mode twin highlight + action bar
   if (prefs.mode === "split") {
     const su = e.target.closest(".split-unit");
     if (!su) return;
@@ -504,17 +958,20 @@ function handleArticleClick(e) {
     document.querySelectorAll(".split-unit.twin-active").forEach((el) => el.classList.remove("twin-active"));
     if (activeUnitId === uid) {
       activeUnitId = null;
+      $("split-action-bar").classList.add("hidden");
     } else {
       activeUnitId = uid;
       document.querySelectorAll(`.split-unit[data-unit-id="${uid}"]`).forEach((el) => el.classList.add("twin-active"));
+      $("btn-split-save").textContent = bookHighlightsMap.has(uid) ? "★ 已收藏" : "☆ 收藏该句";
+      $("split-action-bar").classList.remove("hidden");
     }
     return;
   }
 
-  // 3. Interlinear mode needs no tap-to-expand
+  // 4. Interlinear mode needs no tap-to-expand
   if (prefs.mode === "interlinear") return;
 
-  // 4. Tap-to-reveal sentence toggle
+  // 5. Tap-to-reveal sentence toggle
   const wrap = e.target.closest(".unit-wrap");
   if (!wrap) return;
   const uid = wrap.dataset.unitId;
@@ -532,6 +989,11 @@ function handleArticleClick(e) {
     expandedUnits.add(uid);
   }
   updateCollapseFab();
+
+  // Keep tapped sentence anchored in current page during horizontal pagination!
+  if (isPaginatedActive()) {
+    requestAnimationFrame(() => recalcPagination(null, uid));
+  }
 }
 
 function updateCollapseFab() {
@@ -560,24 +1022,65 @@ function hideNotePopover() {
   document.querySelectorAll(".note-anchor.active").forEach((el) => el.classList.remove("active"));
 }
 
-function updateScrollBar() {
-  const scroller = $("reader-scroll");
-  const maxScroll = Math.max(1, scroller.scrollHeight - scroller.clientHeight);
-  const ratio = Math.min(1, Math.max(0, scroller.scrollTop / maxScroll));
-  $("reading-progress-fill").style.width = `${(ratio * 100).toFixed(1)}%`;
+// ============ TOUCH SWIPE FOR HORIZONTAL PAGINATION ============
+function setupSwipeGestures() {
+  const stage = $("reader-scroll");
+  const article = $("reader-article");
 
-  if (currentBook) {
-    clearTimeout(scrollSaveTimer);
-    scrollSaveTimer = setTimeout(() => {
-      const ch = currentBook.chapters[currentChapterIdx];
-      if (ch) {
-        saveProgress(currentBook.book_id, {
-          chapter_id: ch.id,
-          scroll_ratio: Number(ratio.toFixed(4))
-        });
+  stage.addEventListener(
+    "touchstart",
+    (e) => {
+      if (!isPaginatedActive() || e.touches.length !== 1) return;
+      touchStartX = e.touches[0].clientX;
+      touchStartY = e.touches[0].clientY;
+      isSwiping = false;
+      swipeDeltaX = 0;
+    },
+    { passive: true }
+  );
+
+  stage.addEventListener(
+    "touchmove",
+    (e) => {
+      if (!isPaginatedActive() || e.touches.length !== 1) return;
+      const dx = e.touches[0].clientX - touchStartX;
+      const dy = e.touches[0].clientY - touchStartY;
+      if (!isSwiping && Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+        isSwiping = true;
+        article.classList.add("dragging");
       }
-    }, 350);
-  }
+      if (isSwiping) {
+        e.preventDefault();
+        swipeDeltaX = dx;
+        // Gentle edge resistance on first/last page
+        let resist = dx;
+        if ((currentPage === 0 && dx > 0) || (currentPage === totalPages - 1 && dx < 0)) {
+          resist = dx * 0.3;
+        }
+        article.style.transform = `translate3d(${-currentPage * pageStride + resist}px, 0, 0)`;
+      }
+    },
+    { passive: false }
+  );
+
+  stage.addEventListener(
+    "touchend",
+    () => {
+      if (!isPaginatedActive() || !isSwiping) return;
+      article.classList.remove("dragging");
+      const threshold = Math.min(80, colWidth * 0.16);
+      if (swipeDeltaX < -threshold) {
+        goToPage(currentPage + 1);
+      } else if (swipeDeltaX > threshold) {
+        goToPage(currentPage - 1);
+      } else {
+        goToPage(currentPage);
+      }
+      isSwiping = false;
+      swipeDeltaX = 0;
+    },
+    { passive: true }
+  );
 }
 
 // ============ DRAWERS ============
@@ -610,10 +1113,12 @@ async function handleBookFileImport(file) {
 
 async function exportProgressBackup() {
   const progs = await listAllProgress();
+  const highlights = await listHighlights();
   const payload = {
     exported_at: new Date().toISOString(),
     prefs,
-    progress: progs
+    progress: progs,
+    highlights
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
@@ -621,7 +1126,7 @@ async function exportProgressBackup() {
   a.download = `bilingual-studio-backup-${new Date().toISOString().slice(0, 10)}.json`;
   a.click();
   URL.revokeObjectURL(a.href);
-  showToast("已导出进度与设置备份");
+  showToast(`已导出备份（含 ${highlights.length} 条摘录）`);
 }
 
 async function restoreProgressBackup(file) {
@@ -633,12 +1138,15 @@ async function restoreProgressBackup(file) {
     }
     if (Array.isArray(data.progress)) {
       for (const p of data.progress) {
-        if (p.book_id && p.chapter_id) {
-          await saveProgress(p.book_id, p);
-        }
+        if (p.book_id && p.chapter_id) await saveProgress(p.book_id, p);
       }
     }
-    showToast("已恢复阅读进度与设置");
+    if (Array.isArray(data.highlights)) {
+      for (const h of data.highlights) {
+        if (h.book_id && h.unit_id) await saveHighlight(h);
+      }
+    }
+    showToast("已恢复阅读进度、设置与摘录");
     await renderLibrary();
   } catch (err) {
     alert(`恢复失败：${err.message}`);
@@ -681,19 +1189,28 @@ async function init() {
   // Reader navigation
   $("btn-back-library").addEventListener("click", async () => {
     hideNotePopover();
+    $("split-action-bar").classList.add("hidden");
     $("reader-view").classList.remove("active");
     $("library-view").classList.add("active");
     await renderLibrary();
   });
 
   $("btn-open-toc").addEventListener("click", () => openDrawer("drawer-toc"));
+  $("btn-open-highlights").addEventListener("click", () => openDrawer("drawer-highlights"));
   $("btn-open-glossary").addEventListener("click", () => openDrawer("drawer-glossary"));
   $("btn-open-settings").addEventListener("click", () => openDrawer("sheet-settings"));
+
+  $("btn-toggle-layout").addEventListener("click", () => {
+    prefs.layout = prefs.layout === "paginated" ? "scroll" : "paginated";
+    persistPrefs(true);
+    showToast(prefs.layout === "paginated" ? "已切为横向翻页模式" : "已切为上下滚动模式");
+  });
 
   document.querySelectorAll("[data-close]").forEach((el) => {
     el.addEventListener("click", () => closeDrawer(el.dataset.close));
   });
 
+  // Chapter buttons (scroll mode)
   $("btn-prev-chapter").addEventListener("click", () => {
     if (currentChapterIdx > 0) renderChapter(currentChapterIdx - 1, 0);
   });
@@ -703,34 +1220,102 @@ async function init() {
     }
   });
 
+  // Pagination controls
+  $("tap-zone-prev").addEventListener("click", () => goToPage(currentPage - 1));
+  $("tap-zone-next").addEventListener("click", () => goToPage(currentPage + 1));
+  $("btn-page-prev").addEventListener("click", () => goToPage(currentPage - 1));
+  $("btn-page-next").addEventListener("click", () => goToPage(currentPage + 1));
+  $("page-scrubber").addEventListener("input", (e) => goToPage(Number(e.target.value), false));
+
+  document.addEventListener("keydown", (e) => {
+    if (!$("reader-view").classList.contains("active") || !isPaginatedActive()) return;
+    if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+    if (e.key === "ArrowRight" || e.key === "PageDown") {
+      e.preventDefault();
+      goToPage(currentPage + 1);
+    } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+      e.preventDefault();
+      goToPage(currentPage - 1);
+    }
+  });
+
+  setupSwipeGestures();
+
+  let resizeTimer = null;
+  window.addEventListener("resize", () => {
+    if (!isPaginatedActive() || !$("reader-view").classList.contains("active")) return;
+    const ratio = getCurrentReadRatio();
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => recalcPagination(ratio), 120);
+  });
+
   // Mode switcher
   document.querySelectorAll("#mode-pills .pill").forEach((btn) => {
     btn.addEventListener("click", async () => {
+      const ratio = getCurrentReadRatio();
       prefs.mode = btn.dataset.mode;
       await persistPrefs();
-      if (currentBook) {
-        const scroller = $("reader-scroll");
-        const maxScroll = Math.max(1, scroller.scrollHeight - scroller.clientHeight);
-        const ratio = scroller.scrollTop / maxScroll;
-        renderChapter(currentChapterIdx, ratio);
-      }
+      if (currentBook) renderChapter(currentChapterIdx, ratio);
     });
+  });
+
+  // Split mode action bar
+  $("btn-split-save").addEventListener("click", () => {
+    if (activeUnitId) toggleSaveUnit(activeUnitId);
+  });
+  $("btn-split-memo").addEventListener("click", () => {
+    if (activeUnitId) openMemoModal(activeUnitId);
+  });
+  $("btn-split-copy").addEventListener("click", () => {
+    if (!activeUnitId) return;
+    const info = findUnitInfo(activeUnitId);
+    if (info) copyBilingualText(info.unit.zh, info.unit.en);
   });
 
   // Reader article interactions
   $("reader-article").addEventListener("click", handleArticleClick);
-  $("reader-scroll").addEventListener("scroll", updateScrollBar, { passive: true });
+  $("reader-scroll").addEventListener(
+    "scroll",
+    () => {
+      if (isPaginatedActive()) return;
+      const ratio = getCurrentReadRatio();
+      updateProgressUI(ratio);
+      scheduleSaveProgress(ratio);
+    },
+    { passive: true }
+  );
   $("note-pop-close").addEventListener("click", hideNotePopover);
   $("btn-collapse-all").addEventListener("click", () => {
     document.querySelectorAll(".unit-wrap.expanded").forEach((el) => el.classList.remove("expanded"));
     expandedUnits.clear();
     updateCollapseFab();
+    if (isPaginatedActive()) requestAnimationFrame(() => recalcPagination());
   });
 
-  // Glossary search
+  // Highlights & Glossary search
+  $("highlights-search").addEventListener("input", (e) => renderHighlightsDrawer(e.target.value));
+  $("btn-export-md").addEventListener("click", exportHighlightsMarkdown);
   $("glossary-search").addEventListener("input", (e) => renderGlossary(e.target.value));
 
+  // Memo modal events
+  $("memo-backdrop").addEventListener("click", closeMemoModal);
+  $("memo-close").addEventListener("click", closeMemoModal);
+  $("memo-cancel").addEventListener("click", closeMemoModal);
+  $("memo-save").addEventListener("click", saveMemoFromModal);
+
   // Settings events
+  document.querySelectorAll("#layout-picker .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      prefs.layout = btn.dataset.layout;
+      persistPrefs(true);
+    });
+  });
+  document.querySelectorAll("#anim-picker .seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      prefs.pageAnim = btn.dataset.anim;
+      persistPrefs(false);
+    });
+  });
   document.querySelectorAll("#theme-picker .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       prefs.theme = btn.dataset.theme;
@@ -740,20 +1325,20 @@ async function init() {
   document.querySelectorAll("#font-picker .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       prefs.font = btn.dataset.font;
-      persistPrefs();
+      persistPrefs(true);
     });
   });
   $("range-fontsize").addEventListener("input", (e) => {
     prefs.fontSize = Number(e.target.value);
-    persistPrefs();
+    persistPrefs(true);
   });
   $("range-lineheight").addEventListener("input", (e) => {
     prefs.lineHeight = Number(e.target.value);
-    persistPrefs();
+    persistPrefs(true);
   });
   $("range-maxwidth").addEventListener("input", (e) => {
     prefs.maxWidth = Number(e.target.value);
-    persistPrefs();
+    persistPrefs(true);
   });
   $("toggle-single-focus").addEventListener("change", (e) => {
     prefs.singleFocus = e.target.checked;
