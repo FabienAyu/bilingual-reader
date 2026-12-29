@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="双语精读" />
+  <meta name="theme-color" id="meta-theme-color" content="#f7f2e8" />
+  <title>BilingualStudio 双语精读</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="./icon.svg" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body data-theme="sepia" data-font="serif">
+  <!-- ============ LIBRARY VIEW ============ -->
+  <section id="library-view" class="view active">
+    <header class="lib-header">
+      <div class="lib-brand">
+        <img src="./icon.svg" alt="" class="brand-icon" />
+        <div>
+          <h1>BilingualStudio</h1>
+          <p class="subtitle">离线双语意群精读 · 所有书本仅存本机</p>
+        </div>
+      </div>
+      <div class="lib-actions">
+        <button id="btn-import-book" class="btn primary">＋ 导入书本 JSON</button>
+        <button id="btn-backup-progress" class="btn ghost" title="导出阅读进度备份">备份进度</button>
+        <button id="btn-restore-progress" class="btn ghost" title="恢复阅读进度备份">恢复进度</button>
+      </div>
+    </header>
+
+    <main class="lib-main">
+      <div id="book-grid" class="book-grid"></div>
+      <div id="empty-state" class="empty-state hidden">
+        <div class="empty-card">
+          <h2>书架还是空的</h2>
+          <p>点击右上角 <strong>「导入书本 JSON」</strong>，从 iPad「文件」中选中生成的 <code>.bilingual.json</code> 即可离线阅读。</p>
+          <p class="muted">提示：重导同一本书的新章节包时，会自动更新内容并保留你的阅读进度。</p>
+          <div class="empty-buttons">
+            <button id="btn-empty-import" class="btn primary">导入书本文件</button>
+            <button id="btn-load-demo" class="btn ghost">载入交互体验样例</button>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <footer class="lib-footer">
+      <span>支持：点句原地滑出英文 · 分类注释气泡 · 四种双语模式 · 横屏双栏联动 · 完全离线</span>
+    </footer>
+  </section>
+
+  <!-- ============ READER VIEW ============ -->
+  <section id="reader-view" class="view">
+    <header id="reader-topbar" class="reader-topbar">
+      <div class="topbar-left">
+        <button id="btn-back-library" class="icon-btn" aria-label="返回书架">← 书架</button>
+        <button id="btn-open-toc" class="icon-btn" aria-label="目录">目录</button>
+      </div>
+      <div class="topbar-center">
+        <div id="topbar-book-title" class="topbar-title"></div>
+        <div id="topbar-chapter-label" class="topbar-sub"></div>
+      </div>
+      <div class="topbar-right">
+        <div class="mode-pills" id="mode-pills" role="group" aria-label="阅读模式">
+          <button data-mode="tap-zh" class="pill active" title="默认纯中文，轻点句子展开英文">点句显英</button>
+          <button data-mode="interlinear" class="pill" title="中英逐句对照">逐句对照</button>
+          <button data-mode="tap-en" class="pill" title="纯英文，轻点句子展开中文">点英显中</button>
+          <button data-mode="split" class="pill split-only" title="iPad 横屏左右双栏联动">横屏双栏</button>
+        </div>
+        <button id="btn-open-glossary" class="icon-btn" aria-label="术语表">词表</button>
+        <button id="btn-open-settings" class="icon-btn" aria-label="排版设置">Aa</button>
+      </div>
+    </header>
+
+    <div class="progress-bar-wrap">
+      <div id="reading-progress-fill" class="progress-bar-fill"></div>
+    </div>
+
+    <main id="reader-scroll" class="reader-scroll">
+      <article id="reader-article" class="reader-article"></article>
+
+      <nav class="chapter-nav">
+        <button id="btn-prev-chapter" class="btn ghost">← 上一章</button>
+        <span id="chapter-nav-info" class="muted"></span>
+        <button id="btn-next-chapter" class="btn primary">下一章 →</button>
+      </nav>
+    </main>
+
+    <!-- Floating quick collapse pill when multiple sentences are expanded -->
+    <button id="btn-collapse-all" class="fab-collapse hidden">收起已展开译文</button>
+  </section>
+
+  <!-- ============ DRAWER: TOC ============ -->
+  <aside id="drawer-toc" class="drawer hidden" aria-hidden="true">
+    <div class="drawer-backdrop" data-close="drawer-toc"></div>
+    <div class="drawer-panel left">
+      <div class="drawer-head">
+        <h3>目录</h3>
+        <button class="icon-btn" data-close="drawer-toc">✕</button>
+      </div>
+      <div id="toc-list" class="drawer-body"></div>
+    </div>
+  </aside>
+
+  <!-- ============ DRAWER: GLOSSARY ============ -->
+  <aside id="drawer-glossary" class="drawer hidden" aria-hidden="true">
+    <div class="drawer-backdrop" data-close="drawer-glossary"></div>
+    <div class="drawer-panel right">
+      <div class="drawer-head">
+        <h3>本书术语表</h3>
+        <button class="icon-btn" data-close="drawer-glossary">✕</button>
+      </div>
+      <div class="glossary-search-wrap">
+        <input id="glossary-search" type="search" placeholder="搜索中文译名、英文原词或说明…" />
+      </div>
+      <div id="glossary-list" class="drawer-body"></div>
+    </div>
+  </aside>
+
+  <!-- ============ SHEET: SETTINGS ============ -->
+  <aside id="sheet-settings" class="drawer hidden" aria-hidden="true">
+    <div class="drawer-backdrop" data-close="sheet-settings"></div>
+    <div class="drawer-panel right narrow">
+      <div class="drawer-head">
+        <h3>排版与交互设置</h3>
+        <button class="icon-btn" data-close="sheet-settings">✕</button>
+      </div>
+      <div class="drawer-body settings-body">
+        <div class="setting-group">
+          <label>主题配色</label>
+          <div class="seg-row" id="theme-picker">
+            <button data-theme="sepia" class="seg-btn">暖纸</button>
+            <button data-theme="light" class="seg-btn">素白</button>
+            <button data-theme="dark" class="seg-btn">暗夜</button>
+            <button data-theme="cyber" class="seg-btn">赛博</button>
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <label>中文字体</label>
+          <div class="seg-row" id="font-picker">
+            <button data-font="serif" class="seg-btn">宋体</button>
+            <button data-font="sans" class="seg-btn">黑体</button>
+          </div>
+        </div>
+
+        <div class="setting-group">
+          <label>正文字号 <span id="val-fontsize" class="val-tag">19px</span></label>
+          <input id="range-fontsize" type="range" min="15" max="26" step="1" value="19" />
+        </div>
+
+        <div class="setting-group">
+          <label>行距 <span id="val-lineheight" class="val-tag">1.85</span></label>
+          <input id="range-lineheight" type="range" min="1.5" max="2.3" step="0.05" value="1.85" />
+        </div>
+
+        <div class="setting-group">
+          <label>版心宽度 <span id="val-maxwidth" class="val-tag">740px</span></label>
+          <input id="range-maxwidth" type="range" min="560" max="980" step="20" value="740" />
+        </div>
+
+        <div class="setting-group toggle-row">
+          <div>
+            <strong>单句焦点模式</strong>
+            <p class="muted small">点击新句子时自动收起上一句原文，保持版面整洁</p>
+          </div>
+          <input id="toggle-single-focus" type="checkbox" checked />
+        </div>
+
+        <div class="setting-group toggle-row">
+          <div>
+            <strong>显示注释下划线提示</strong>
+            <p class="muted small">在术语、药物与文化梗词组下方显示极淡虚线</p>
+          </div>
+          <input id="toggle-show-notes" type="checkbox" checked />
+        </div>
+
+        <div class="setting-group toggle-row">
+          <div>
+            <strong>句末显示微弱可点提示</strong>
+            <p class="muted small">帮助快速分辨意群边界（极淡间隔点）</p>
+          </div>
+          <input id="toggle-unit-dot" type="checkbox" />
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- ============ POPOVER: ANNOTATION CARD ============ -->
+  <div id="note-popover" class="note-popover hidden" role="dialog" aria-live="polite">
+    <div class="note-pop-head">
+      <span id="note-pop-badge" class="note-badge">术语</span>
+      <strong id="note-pop-anchor"></strong>
+      <button id="note-pop-close" class="icon-btn tiny">✕</button>
+    </div>
+    <p id="note-pop-text" class="note-pop-text"></p>
+  </div>
+
+  <!-- Hidden file inputs -->
+  <input id="file-import-book" type="file" accept=".json,application/json" hidden />
+  <input id="file-restore-progress" type="file" accept=".json,application/json" hidden />
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
