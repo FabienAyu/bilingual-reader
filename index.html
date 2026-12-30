@@ -299,6 +299,37 @@
     </div>
   </div>
 
+  <!-- ============ LIGHTBOX: ARCHITECTURE FIGURE ZOOM VIEWER ============ -->
+  <div id="lightbox-modal" class="lightbox hidden" role="dialog" aria-modal="true" aria-label="插图放大查看器">
+    <div class="lightbox-topbar">
+      <div class="lightbox-meta">
+        <span id="lb-kind-badge" class="lb-badge">原书图</span>
+        <span id="lb-label" class="lb-label"></span>
+        <span id="lb-counter" class="lb-counter"></span>
+      </div>
+      <div class="lightbox-tools">
+        <button id="lb-zoom-out" class="lb-btn" title="缩小">－</button>
+        <span id="lb-zoom-val" class="lb-zoom-val">100%</span>
+        <button id="lb-zoom-in" class="lb-btn" title="放大">＋</button>
+        <button id="lb-zoom-reset" class="lb-btn" title="重置视图">重置</button>
+        <button id="lb-close" class="lb-btn lb-close" aria-label="关闭灯箱">✕</button>
+      </div>
+    </div>
+    <div id="lb-stage" class="lightbox-stage">
+      <button id="lb-prev" class="lb-nav prev hidden" aria-label="上一张">‹</button>
+      <div id="lb-canvas" class="lightbox-canvas">
+        <img id="lb-img" src="" alt="" draggable="false" />
+      </div>
+      <button id="lb-next" class="lb-nav next hidden" aria-label="下一张">›</button>
+    </div>
+    <div class="lightbox-footer">
+      <div id="lb-tabs" class="lb-tabs hidden"></div>
+      <div id="lb-caption-zh" class="lb-cap-zh"></div>
+      <div id="lb-caption-en" class="lb-cap-en"></div>
+      <div id="lb-credit" class="lb-credit"></div>
+    </div>
+  </div>
+
   <!-- Hidden file inputs -->
   <input id="file-import-book" type="file" accept=".json,application/json" hidden />
   <input id="file-restore-progress" type="file" accept=".json,application/json" hidden />

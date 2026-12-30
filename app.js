@@ -28,9 +28,9 @@ const DEFAULT_PREFS = {
 };
 
 const NOTE_LABELS = {
-  term: "术语 / 黑话",
-  culture: "文化 / 背景",
-  note: "译注",
+  term: "术语 / 专词",
+  culture: "史论 / 文化背景",
+  note: "译注 / 边注",
   concept: "概念辨析"
 };
 
@@ -150,6 +150,19 @@ let touchStartX = 0;
 let touchStartY = 0;
 let isSwiping = false;
 let swipeDeltaX = 0;
+
+// Lightbox zoom/pan state
+let lbBlock = null;
+let lbIdx = 0;
+let lbZoom = 1;
+let lbPanX = 0;
+let lbPanY = 0;
+let lbDragging = false;
+let lbDragStartX = 0;
+let lbDragStartY = 0;
+let lbOriginX = 0;
+let lbOriginY = 0;
+let figRelayoutTimer = null;
 
 const $ = (id) => document.getElementById(id);
 
@@ -915,6 +928,157 @@ function renderGlossary(query = "") {
     .join("");
 }
 
+function renderFigureBlockHtml(blk, captionHtml, isSplit = false) {
+  const imgs = Array.isArray(blk.images) ? blk.images : [];
+  if (imgs.length === 0) {
+    return `<div class="block block-figure" data-block-id="${blk.id}">${captionHtml}</div>`;
+  }
+  const active = imgs[0];
+  const figLabel = blk.fig_label ? `图 ${escapeHtml(blk.fig_label)}` : "插图";
+  const tabsHtml =
+    imgs.length > 1
+      ? `<div class="figure-tabs">${imgs
+          .map(
+            (im, idx) =>
+              `<button type="button" class="fig-tab-btn${idx === 0 ? " active" : ""}${im.kind === "hd" ? " kind-hd" : ""}" data-block-id="${blk.id}" data-img-idx="${idx}">${escapeHtml(im.label || (im.kind === "hd" ? "高清实景" : `图 ${idx + 1}`))}</button>`
+          )
+          .join("")}</div>`
+      : "";
+  const navHtml =
+    imgs.length > 1
+      ? `<button type="button" class="fig-nav-btn prev" data-block-id="${blk.id}" data-dir="-1" aria-label="上一张">‹</button>
+         <button type="button" class="fig-nav-btn next" data-block-id="${blk.id}" data-dir="1" aria-label="下一张">›</button>`
+      : "";
+  const creditHtml = active.credit
+    ? `<div class="figure-credit" data-role="fig-credit">${escapeHtml(active.credit)}</div>`
+    : `<div class="figure-credit hidden" data-role="fig-credit"></div>`;
+
+  return `
+    <figure class="block block-figure${isSplit ? " split-block" : ""}" data-block-id="${blk.id}" data-active-idx="0">
+      <div class="figure-head">
+        <span class="figure-num-badge">${figLabel}</span>
+        ${tabsHtml}
+      </div>
+      <div class="fig-img-stage" data-block-id="${blk.id}">
+        ${navHtml}
+        <img class="fig-img" src="${escapeHtml(active.src)}" alt="${escapeHtml(active.alt || figLabel)}" loading="lazy" />
+        <span class="fig-zoom-hint">点击放大细节</span>
+      </div>
+      <figcaption class="figure-caption${isSplit ? " figure-split-caption" : ""}">${captionHtml}</figcaption>
+      ${creditHtml}
+    </figure>
+  `;
+}
+
+function findBlockById(blockId) {
+  if (!currentBook) return null;
+  const ch = currentBook.chapters[currentChapterIdx];
+  if (!ch) return null;
+  return (ch.blocks || []).find((b) => b.id === blockId) || null;
+}
+
+function switchFigureImage(blockId, targetIdx) {
+  const blk = findBlockById(blockId);
+  if (!blk || !Array.isArray(blk.images) || blk.images.length === 0) return;
+  const len = blk.images.length;
+  const idx = ((targetIdx % len) + len) % len;
+  const im = blk.images[idx];
+
+  const card = document.querySelector(`.block-figure[data-block-id="${blockId}"]`);
+  if (!card) return;
+  card.dataset.activeIdx = String(idx);
+  const imgEl = card.querySelector(".fig-img");
+  if (imgEl) {
+    imgEl.src = im.src || "";
+    imgEl.alt = im.alt || im.label || "";
+  }
+  const creditEl = card.querySelector('[data-role="fig-credit"]');
+  if (creditEl) {
+    creditEl.textContent = im.credit || "";
+    creditEl.classList.toggle("hidden", !im.credit);
+  }
+  card.querySelectorAll(".fig-tab-btn").forEach((b, i) => {
+    b.classList.toggle("active", i === idx);
+  });
+}
+
+function applyLightboxTransform() {
+  const img = $("lb-img");
+  img.style.transform = `translate3d(${lbPanX}px, ${lbPanY}px, 0) scale(${lbZoom})`;
+  $("lb-zoom-val").textContent = `${Math.round(lbZoom * 100)}%`;
+}
+
+function resetLightboxTransform() {
+  lbZoom = 1;
+  lbPanX = 0;
+  lbPanY = 0;
+  applyLightboxTransform();
+}
+
+function setLightboxZoom(nextZoom) {
+  lbZoom = Math.max(0.75, Math.min(4.5, nextZoom));
+  if (lbZoom <= 1.01) {
+    lbPanX = 0;
+    lbPanY = 0;
+  }
+  applyLightboxTransform();
+}
+
+function renderLightboxImage() {
+  if (!lbBlock || !Array.isArray(lbBlock.images) || lbBlock.images.length === 0) return;
+  const imgs = lbBlock.images;
+  lbIdx = ((lbIdx % imgs.length) + imgs.length) % imgs.length;
+  const im = imgs[lbIdx];
+
+  const badge = $("lb-kind-badge");
+  const isHd = im.kind === "hd";
+  badge.textContent = isHd ? "高清增补" : "原书图纸";
+  badge.className = `lb-badge${isHd ? " kind-hd" : ""}`;
+  $("lb-label").textContent = im.label || (lbBlock.fig_label ? `图 ${lbBlock.fig_label}` : "");
+  $("lb-counter").textContent = imgs.length > 1 ? `${lbIdx + 1} / ${imgs.length}` : "";
+
+  $("lb-img").src = im.src || "";
+  $("lb-img").alt = im.alt || "";
+  $("lb-prev").classList.toggle("hidden", imgs.length <= 1);
+  $("lb-next").classList.toggle("hidden", imgs.length <= 1);
+
+  const tabs = $("lb-tabs");
+  if (imgs.length > 1) {
+    tabs.classList.remove("hidden");
+    tabs.innerHTML = imgs
+      .map(
+        (x, i) =>
+          `<button type="button" class="lb-tab-btn${i === lbIdx ? " active" : ""}" data-lb-idx="${i}">${escapeHtml(x.label || (x.kind === "hd" ? "高清实景" : `图 ${i + 1}`))}</button>`
+      )
+      .join("");
+  } else {
+    tabs.classList.add("hidden");
+    tabs.innerHTML = "";
+  }
+
+  const zhCap = (lbBlock.units || []).map((u) => (u.zh || "").replace(/\*/g, "")).join(" ");
+  const enCap = (lbBlock.units || []).map((u) => (u.en || "").replace(/\*/g, "")).join(" ");
+  $("lb-caption-zh").textContent = zhCap;
+  $("lb-caption-en").textContent = enCap;
+  $("lb-credit").textContent = im.credit || "";
+
+  resetLightboxTransform();
+}
+
+function openLightbox(blockId, startIdx = 0) {
+  const blk = findBlockById(blockId);
+  if (!blk || !Array.isArray(blk.images) || blk.images.length === 0) return;
+  lbBlock = blk;
+  lbIdx = startIdx;
+  renderLightboxImage();
+  $("lightbox-modal").classList.remove("hidden");
+}
+
+function closeLightbox() {
+  $("lightbox-modal").classList.add("hidden");
+  lbBlock = null;
+}
+
 function renderChapter(idx, restoreRatio = 0, onAfterRender = null) {
   currentChapterIdx = idx;
   expandedUnits.clear();
@@ -969,12 +1133,17 @@ function renderChapter(idx, restoreRatio = 0, onAfterRender = null) {
           return `<span class="split-unit en-text${savedCls}" data-unit-id="${u.id}">${renderInlineItalics(u.en)}</span>`;
         })
         .join(" ");
-      partsHtml.push(`
+      if (btype === "figure") {
+        const splitCap = `<div class="split-col-zh">${zhCol}</div><div class="split-col-en">${enCol}</div>`;
+        partsHtml.push(renderFigureBlockHtml(blk, splitCap, true));
+      } else {
+        partsHtml.push(`
         <div class="block block-${btype} split-block" data-block-id="${blk.id}">
           <div class="split-col-zh">${zhCol}</div>
           <div class="split-col-en">${enCol}</div>
         </div>
       `);
+      }
     } else {
       const isEnPrimary = prefs.mode === "tap-en";
       const unitsHtml = units
@@ -999,12 +1168,25 @@ function renderChapter(idx, restoreRatio = 0, onAfterRender = null) {
         })
         .join("");
 
-      partsHtml.push(`<div class="block block-${btype}" data-block-id="${blk.id}">${unitsHtml}</div>`);
+      if (btype === "figure") {
+        partsHtml.push(renderFigureBlockHtml(blk, unitsHtml, false));
+      } else {
+        partsHtml.push(`<div class="block block-${btype}" data-block-id="${blk.id}">${unitsHtml}</div>`);
+      }
     }
   }
 
   article.innerHTML = partsHtml.join("");
   applyPrefs();
+
+  // Recalculate horizontal pagination whenever figure images finish loading
+  article.querySelectorAll(".fig-img").forEach((imgEl) => {
+    imgEl.addEventListener("load", () => {
+      if (!isPaginatedActive()) return;
+      clearTimeout(figRelayoutTimer);
+      figRelayoutTimer = setTimeout(() => recalcPagination(getCurrentReadRatio()), 90);
+    });
+  });
 
   requestAnimationFrame(() => {
     if (isPaginatedActive()) {
@@ -1033,6 +1215,30 @@ function findUnitInfo(unitId, preferredChapterId = null) {
 }
 
 function handleArticleClick(e) {
+  // 0. Architecture figure tabs, prev/next nav, and lightbox open
+  const figTab = e.target.closest(".fig-tab-btn");
+  if (figTab) {
+    e.stopPropagation();
+    switchFigureImage(figTab.dataset.blockId, Number(figTab.dataset.imgIdx || 0));
+    return;
+  }
+  const figNav = e.target.closest(".fig-nav-btn");
+  if (figNav) {
+    e.stopPropagation();
+    const card = figNav.closest(".block-figure");
+    const cur = Number(card?.dataset.activeIdx || 0);
+    switchFigureImage(figNav.dataset.blockId, cur + Number(figNav.dataset.dir || 1));
+    return;
+  }
+  const figStage = e.target.closest(".fig-img-stage");
+  if (figStage) {
+    e.stopPropagation();
+    const card = figStage.closest(".block-figure");
+    const cur = Number(card?.dataset.activeIdx || 0);
+    openLightbox(figStage.dataset.blockId, cur);
+    return;
+  }
+
   // 1. Unit action buttons inside expanded box (Save / Memo / Copy)
   const actBtn = e.target.closest(".unit-act-btn[data-action]");
   if (actBtn) {
@@ -1347,6 +1553,30 @@ async function init() {
   $("page-scrubber").addEventListener("input", (e) => goToPage(Number(e.target.value), false));
 
   document.addEventListener("keydown", (e) => {
+    if (!$("lightbox-modal").classList.contains("hidden")) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeLightbox();
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        lbIdx += 1;
+        renderLightboxImage();
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        lbIdx -= 1;
+        renderLightboxImage();
+      } else if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        setLightboxZoom(lbZoom + 0.35);
+      } else if (e.key === "-") {
+        e.preventDefault();
+        setLightboxZoom(lbZoom - 0.35);
+      } else if (e.key === "0") {
+        e.preventDefault();
+        resetLightboxTransform();
+      }
+      return;
+    }
     if (!$("reader-view").classList.contains("active")) return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
       e.preventDefault();
@@ -1444,6 +1674,61 @@ async function init() {
   $("memo-close").addEventListener("click", closeMemoModal);
   $("memo-cancel").addEventListener("click", closeMemoModal);
   $("memo-save").addEventListener("click", saveMemoFromModal);
+
+  // Lightbox modal events (zoom, drag-pan, double-tap/click, gallery switch)
+  $("lb-close").addEventListener("click", closeLightbox);
+  $("lb-zoom-in").addEventListener("click", () => setLightboxZoom(lbZoom + 0.4));
+  $("lb-zoom-out").addEventListener("click", () => setLightboxZoom(lbZoom - 0.4));
+  $("lb-zoom-reset").addEventListener("click", resetLightboxTransform);
+  $("lb-prev").addEventListener("click", () => {
+    lbIdx -= 1;
+    renderLightboxImage();
+  });
+  $("lb-next").addEventListener("click", () => {
+    lbIdx += 1;
+    renderLightboxImage();
+  });
+  $("lb-tabs").addEventListener("click", (e) => {
+    const btn = e.target.closest(".lb-tab-btn");
+    if (!btn) return;
+    lbIdx = Number(btn.dataset.lbIdx || 0);
+    renderLightboxImage();
+  });
+  const lbCanvas = $("lb-canvas");
+  lbCanvas.addEventListener("dblclick", () => {
+    if (lbZoom > 1.15) resetLightboxTransform();
+    else setLightboxZoom(2.2);
+  });
+  lbCanvas.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+      setLightboxZoom(lbZoom + (e.deltaY < 0 ? 0.22 : -0.22));
+    },
+    { passive: false }
+  );
+  lbCanvas.addEventListener("pointerdown", (e) => {
+    if (lbZoom <= 1.01) return;
+    lbDragging = true;
+    lbDragStartX = e.clientX;
+    lbDragStartY = e.clientY;
+    lbOriginX = lbPanX;
+    lbOriginY = lbPanY;
+    lbCanvas.classList.add("dragging");
+    lbCanvas.setPointerCapture?.(e.pointerId);
+  });
+  lbCanvas.addEventListener("pointermove", (e) => {
+    if (!lbDragging) return;
+    lbPanX = lbOriginX + (e.clientX - lbDragStartX);
+    lbPanY = lbOriginY + (e.clientY - lbDragStartY);
+    applyLightboxTransform();
+  });
+  const endLbDrag = () => {
+    lbDragging = false;
+    lbCanvas.classList.remove("dragging");
+  };
+  lbCanvas.addEventListener("pointerup", endLbDrag);
+  lbCanvas.addEventListener("pointercancel", endLbDrag);
 
   // Settings events
   document.querySelectorAll("#layout-picker .seg-btn").forEach((btn) => {
